@@ -277,6 +277,133 @@ public class MainApp extends Application {
                 makeTab("Наряди", ordersTable, ordersStatus)
         );
 
+        Button createRequest = new Button("Створити заявку");
+        Button changeState = new Button("Змінити стан");
+
+        Tab requestsTab = tabs.getTabs().get(2);
+        BorderPane requestsPane = (BorderPane) requestsTab.getContent();
+        requestsPane.setTop(new HBox(10, createRequest, changeState));
+
+        createRequest.setOnAction(event -> {
+            var inspectionIds = javafx.collections.FXCollections.<String>observableArrayList();
+            for (var inspection : inspectionsTable.getItems()) {
+                inspectionIds.add(inspection.get("id"));
+            }
+
+            if (inspectionIds.isEmpty()) {
+                requestsStatus.setText("Для створення заявки потрібен огляд");
+                return;
+            }
+
+            var inspectionId = new javafx.scene.control.ComboBox<>(inspectionIds);
+            inspectionId.getSelectionModel().selectFirst();
+
+            var description = new javafx.scene.control.TextField();
+            var f1 = new javafx.scene.control.Spinner<Integer>(0, 100, 80);
+            var f2 = new javafx.scene.control.Spinner<Integer>(0, 100, 60);
+            var f3 = new javafx.scene.control.Spinner<Integer>(0, 100, 90);
+
+            var form = new javafx.scene.layout.GridPane();
+            form.setHgap(10);
+            form.setVgap(8);
+            form.addRow(0, new Label("ID огляду"), inspectionId);
+            form.addRow(1, new Label("Опис заявки"), description);
+            form.addRow(2, new Label("F1 — стан дерева"), f1);
+            form.addRow(3, new Label("F2 — інтенсивність перебування людей"), f2);
+            form.addRow(4, new Label("F3 — терміновість втручання"), f3);
+
+            var dialog = new javafx.scene.control.Dialog<javafx.scene.control.ButtonType>();
+            dialog.initOwner(stage);
+            dialog.setTitle("Створити заявку");
+            dialog.getDialogPane().setContent(form);
+
+            var save = new javafx.scene.control.ButtonType(
+                    "Створити", javafx.scene.control.ButtonBar.ButtonData.OK_DONE);
+            dialog.getDialogPane().getButtonTypes().addAll(
+                    save, javafx.scene.control.ButtonType.CANCEL);
+            dialog.getDialogPane().lookupButton(save).disableProperty().bind(
+                    javafx.beans.binding.Bindings.createBooleanBinding(
+                            () -> description.getText().isBlank(), description.textProperty())
+            );
+
+            if (dialog.showAndWait().orElse(null) != save) {
+                return;
+            }
+
+            try {
+                var body = Map.of(
+                        "inspectionId", Long.parseLong(inspectionId.getValue()),
+                        "description", description.getText().trim(),
+                        "f1", f1.getValue(),
+                        "f2", f2.getValue(),
+                        "f3", f3.getValue()
+                );
+
+                var request = HttpRequest.newBuilder(URI.create(SERVER_URL + "/work-requests"))
+                        .header("Content-Type", "application/json")
+                        .POST(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                        .build();
+
+                actions.send(request);
+                if (loadTable(requestsTable, requestColumns, "/work-requests", requestsStatus)) {
+                    requestsStatus.setText("Заявку створено");
+                }
+            } catch (IOException e) {
+                requestsStatus.setText("Помилка створення заявки: " + e.getMessage());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                requestsStatus.setText("Створення заявки перервано");
+            }
+        });
+
+        changeState.disableProperty().bind(
+                requestsTable.getSelectionModel().selectedItemProperty().isNull()
+        );
+
+        changeState.setOnAction(event -> {
+            var selected = requestsTable.getSelectionModel().getSelectedItem();
+            String from = selected.get("state");
+            String to = switch (from) {
+                case "CREATED" -> "VERIFIED";
+                case "VERIFIED" -> "PLANNED";
+                case "PLANNED" -> "COMPLETED";
+                default -> null;
+            };
+
+            if (to == null) {
+                requestsStatus.setText("Для стану " + from + " наступного переходу немає");
+                return;
+            }
+
+            var confirm = new javafx.scene.control.Alert(
+                    javafx.scene.control.Alert.AlertType.CONFIRMATION);
+            confirm.initOwner(stage);
+            confirm.setTitle("Змінити стан заявки");
+            confirm.setHeaderText("Заявка №" + selected.get("id") + ": " + from + " → " + to);
+
+            if (confirm.showAndWait().orElse(null) != javafx.scene.control.ButtonType.OK) {
+                return;
+            }
+
+            try {
+                String url = SERVER_URL + "/work-requests?id=" + selected.get("id");
+                var body = Map.of("from", from, "to", to);
+                var request = HttpRequest.newBuilder(URI.create(url))
+                        .header("Content-Type", "application/json")
+                        .PUT(HttpRequest.BodyPublishers.ofString(objectMapper.writeValueAsString(body)))
+                        .build();
+
+                actions.send(request);
+                if (loadTable(requestsTable, requestColumns, "/work-requests", requestsStatus)) {
+                    requestsStatus.setText("Заявка №" + selected.get("id") + ": " + to);
+                }
+            } catch (IOException e) {
+                requestsStatus.setText("Помилка зміни стану: " + e.getMessage());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                requestsStatus.setText("Зміну стану перервано");
+            }
+        });
         stage.setTitle("Догляд за міськими зеленими насадженнями");
         stage.setScene(new Scene(tabs, 1000, 600));
         stage.show();

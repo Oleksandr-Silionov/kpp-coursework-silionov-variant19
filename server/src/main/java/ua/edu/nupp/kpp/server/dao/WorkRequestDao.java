@@ -42,4 +42,49 @@ public class WorkRequestDao {
 
         return requests;
     }
+    public void create(long inspectionId, String description,
+                       double f1, double f2, double f3) throws SQLException {
+        if (inspectionId <= 0 || description == null || description.isBlank()) {
+            throw new IllegalArgumentException("Вкажіть огляд та опис заявки");
+        }
+
+        double riskIndex = ua.edu.nupp.kpp.server.RiskCalculator.calculate(f1, f2, f3);
+
+        String sql = """
+                INSERT INTO work_request
+                    (inspection_id, description, state, f1, f2, f3, risk_index)
+                VALUES (?, ?, 'CREATED', ?, ?, ?, ?)
+                """;
+
+        try (Connection connection = DBUtil.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setLong(1, inspectionId);
+            statement.setString(2, description.trim());
+            statement.setDouble(3, f1);
+            statement.setDouble(4, f2);
+            statement.setDouble(5, f3);
+            statement.setDouble(6, riskIndex);
+            statement.executeUpdate();
+        }
+    }
+
+    public boolean changeState(long id, String from, String to) throws SQLException {
+        if (!ua.edu.nupp.kpp.server.WorkRequestLifecycle.canTransition(from, to)) {
+            throw new IllegalArgumentException("Недопустимий перехід між станами заявки");
+        }
+
+        String sql = """
+                UPDATE work_request
+                SET state = ?
+                WHERE id = ? AND state = ?
+                """;
+
+        try (Connection connection = DBUtil.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setString(1, to);
+            statement.setLong(2, id);
+            statement.setString(3, from);
+            return statement.executeUpdate() == 1;
+        }
+    }
 }

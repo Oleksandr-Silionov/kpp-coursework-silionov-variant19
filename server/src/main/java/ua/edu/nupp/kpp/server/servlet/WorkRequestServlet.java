@@ -63,6 +63,17 @@ public class WorkRequestServlet extends HttpServlet {
         try {
             long id = readId(request);
             JsonNode body = readBody(request);
+            if (!body.has("from") && !body.has("to")) {
+                JsonNode inspection = body.path("inspectionId");
+                if (!inspection.isIntegralNumber() || !inspection.canConvertToLong() || inspection.longValue() <= 0) {
+                    throw new IllegalArgumentException("Вкажіть ID огляду");
+                }
+                boolean updated = dao.update(id, inspection.longValue(), requiredText(body, "description"),
+                        requiredNumber(body, "f1"), requiredNumber(body, "f2"), requiredNumber(body, "f3"));
+                if (updated) response.setStatus(204);
+                else writeError(response, 404, "Заявку не знайдено");
+                return;
+            }
             String from = requiredText(body, "from");
             String to = requiredText(body, "to");
 
@@ -148,4 +159,16 @@ public class WorkRequestServlet extends HttpServlet {
         response.setCharacterEncoding("UTF-8");
         mapper.writeValue(response.getOutputStream(), body);
     }
+    @Override
+    protected void doDelete(HttpServletRequest request, HttpServletResponse response) throws IOException {
+        try {
+            if (dao.delete(readId(request))) response.setStatus(204);
+            else writeError(response, 404, "Запис не знайдено");
+        } catch (IllegalArgumentException e) {
+            writeError(response, 400, e.getMessage());
+        } catch (SQLException e) {
+            databaseError(response, e);
+        }
+    }
+
 }

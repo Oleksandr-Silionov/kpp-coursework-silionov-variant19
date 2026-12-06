@@ -41,4 +41,28 @@ public class WorkOrderDao {
 
         return orders;
     }
+    public boolean save(Long id, long requestId, String description, java.time.LocalDate planned,
+                        java.time.LocalDate completed, String executor) throws SQLException {
+        String sql = id == null
+                ? "INSERT INTO work_order (work_request_id, description, planned_date, completed_date, executor) VALUES (?,?,?,?,?)"
+                : "UPDATE work_order SET work_request_id=?, description=?, planned_date=?, completed_date=?, executor=? WHERE id=?";
+        try (Connection connection = DBUtil.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setLong(1, requestId);
+            statement.setString(2, description);
+            statement.setDate(3, java.sql.Date.valueOf(planned));
+            statement.setDate(4, completed == null ? null : java.sql.Date.valueOf(completed));
+            statement.setString(5, executor);
+            if (id != null) statement.setLong(6, id);
+            return statement.executeUpdate() == 1;
+        }
+    }
+
+    public boolean delete(long id) throws SQLException {
+        try (Connection connection = DBUtil.getConnection();
+             PreparedStatement statement = connection.prepareStatement("DELETE FROM work_order WHERE id=?")) {
+            statement.setLong(1, id);
+            return statement.executeUpdate() == 1;
+        }
+    }
 }

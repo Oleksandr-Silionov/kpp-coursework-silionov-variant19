@@ -404,6 +404,102 @@ public class MainApp extends Application {
                 requestsStatus.setText("Зміну стану перервано");
             }
         });
+        class RecordEditor {
+            void install(int tabIndex, String endpoint, TableView<Map<String,String>> table,
+                         Map<String,String> fields, Label message, boolean allowCreate) {
+                BorderPane pane = (BorderPane) tabs.getTabs().get(tabIndex).getContent();
+                var bar = new HBox(10);
+                if (pane.getTop() != null) {
+                    var previous = pane.getTop();
+                    pane.setTop(null);
+                    bar.getChildren().add(previous);
+                }
+                Button add = new Button("Додати");
+                Button edit = new Button("Редагувати");
+                Button remove = new Button("Видалити");
+                if (allowCreate) bar.getChildren().add(add);
+                bar.getChildren().addAll(edit, remove);
+                pane.setTop(bar);
+                edit.disableProperty().bind(table.getSelectionModel().selectedItemProperty().isNull());
+                remove.disableProperty().bind(table.getSelectionModel().selectedItemProperty().isNull());
+
+                add.setOnAction(e -> save(endpoint, table, fields, message, null));
+                edit.setOnAction(e -> save(endpoint, table, fields, message, table.getSelectionModel().getSelectedItem()));
+                remove.setOnAction(e -> {
+                    String id = table.getSelectionModel().getSelectedItem().get("id");
+                    var confirm = new javafx.scene.control.Alert(javafx.scene.control.Alert.AlertType.CONFIRMATION);
+                    confirm.initOwner(stage);
+                    confirm.setHeaderText("Видалити запис №" + id + "?");
+                    if (confirm.showAndWait().orElse(null) == javafx.scene.control.ButtonType.OK) {
+                        submit(HttpRequest.newBuilder(URI.create(SERVER_URL + endpoint + "?id=" + id))
+                                .DELETE().build(), endpoint, table, fields, message);
+                    }
+                });
+            }
+
+            void save(String endpoint, TableView<Map<String,String>> table, Map<String,String> fields,
+                      Label message, Map<String,String> selected) {
+                var dialog = new javafx.scene.control.Dialog<javafx.scene.control.ButtonType>();
+                dialog.initOwner(stage);
+                dialog.setTitle(selected == null ? "Новий запис" : "Редагування запису");
+                var form = new javafx.scene.layout.GridPane();
+                form.setVgap(8);
+                form.setHgap(10);
+                var inputs = new LinkedHashMap<String, javafx.scene.control.TextField>();
+                fields.forEach((label, key) -> {
+                    if (List.of("id", "state", "riskIndex").contains(key)) return;
+                    var input = new javafx.scene.control.TextField(selected == null ? "" : selected.get(key));
+                    if (key.endsWith("Date")) input.setPromptText("РРРР-ММ-ДД");
+                    form.addRow(inputs.size(), new Label(label), input);
+                    inputs.put(key, input);
+                });
+                dialog.getDialogPane().setContent(form);
+                dialog.getDialogPane().getButtonTypes().addAll(javafx.scene.control.ButtonType.OK,
+                        javafx.scene.control.ButtonType.CANCEL);
+                if (dialog.showAndWait().orElse(null) != javafx.scene.control.ButtonType.OK) return;
+                try {
+                    Map<String,Object> data = new LinkedHashMap<>();
+                    for (var entry : inputs.entrySet()) {
+                        String key = entry.getKey();
+                        String value = entry.getValue().getText().trim();
+                        switch (key) {
+                            case "treeId", "inspectionId", "workRequestId" -> data.put(key, Long.parseLong(value));
+                            case "conditionScore" -> data.put(key, Integer.parseInt(value));
+                            case "f1", "f2", "f3" -> data.put(key, Double.parseDouble(value.replace(',', '.')));
+                            default -> data.put(key, value);
+                        }
+                    }
+                    String url = SERVER_URL + endpoint + (selected == null ? "" : "?id=" + selected.get("id"));
+                    var request = HttpRequest.newBuilder(URI.create(url))
+                            .header("Content-Type", "application/json")
+                            .method(selected == null ? "POST" : "PUT", HttpRequest.BodyPublishers.ofString(
+                                    objectMapper.writeValueAsString(data))).build();
+                    submit(request, endpoint, table, fields, message);
+                } catch (NumberFormatException e) {
+                    message.setText("Перевірте числові поля форми");
+                } catch (IOException e) {
+                    message.setText("Помилка: " + e.getMessage());
+                }
+            }
+
+            void submit(HttpRequest request, String endpoint, TableView<Map<String,String>> table,
+                        Map<String,String> fields, Label message) {
+                try {
+                    actions.send(request);
+                    loadTable(table, fields, endpoint, message);
+                } catch (IOException e) {
+                    message.setText("Помилка: " + e.getMessage());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    message.setText("Операцію перервано");
+                }
+            }
+        }
+        var editor = new RecordEditor();
+        editor.install(1, "/inspections", inspectionsTable, inspectionColumns, inspectionsStatus, true);
+        editor.install(2, "/work-requests", requestsTable, requestColumns, requestsStatus, false);
+        editor.install(3, "/work-orders", ordersTable, orderColumns, ordersStatus, true);
+
         stage.setTitle("Догляд за міськими зеленими насадженнями");
         stage.setScene(new Scene(tabs, 1000, 600));
         stage.show();

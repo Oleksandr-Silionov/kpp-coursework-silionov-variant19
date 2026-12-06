@@ -87,4 +87,28 @@ public class WorkRequestDao {
             return statement.executeUpdate() == 1;
         }
     }
+    public boolean update(long id, long inspectionId, String description,
+                          double f1, double f2, double f3) throws SQLException {
+        double risk = ua.edu.nupp.kpp.server.RiskCalculator.calculate(f1, f2, f3);
+        String sql = "UPDATE work_request SET inspection_id=?, description=?, f1=?, f2=?, f3=?, risk_index=? WHERE id=?";
+        try (Connection connection = DBUtil.getConnection();
+             PreparedStatement statement = connection.prepareStatement(sql)) {
+            statement.setLong(1, inspectionId);
+            statement.setString(2, description);
+            statement.setDouble(3, f1);
+            statement.setDouble(4, f2);
+            statement.setDouble(5, f3);
+            statement.setDouble(6, risk);
+            statement.setLong(7, id);
+            return statement.executeUpdate() == 1;
+        }
+    }
+
+    public boolean delete(long id) throws SQLException {
+        try (Connection connection = DBUtil.getConnection();
+             PreparedStatement statement = connection.prepareStatement("DELETE FROM work_request WHERE id=?")) {
+            statement.setLong(1, id);
+            return statement.executeUpdate() == 1;
+        }
+    }
 }

@@ -1,0 +1,42 @@
+package ua.edu.nupp.kpp.server.servlet;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import ua.edu.nupp.kpp.server.dao.WorkOrderDao;
+
+import javax.servlet.annotation.WebServlet;
+import javax.servlet.http.HttpServlet;
+import javax.servlet.http.HttpServletRequest;
+import javax.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.sql.SQLException;
+import java.util.Map;
+
+@WebServlet("/work-orders")
+public class WorkOrderServlet extends HttpServlet {
+
+    private final WorkOrderDao workOrderDao = new WorkOrderDao();
+    private final ObjectMapper objectMapper = new ObjectMapper();
+
+    @Override
+    protected void doGet(
+            HttpServletRequest request,
+            HttpServletResponse response
+    ) throws IOException {
+        response.setContentType("application/json");
+        response.setCharacterEncoding("UTF-8");
+
+        try {
+            objectMapper.writeValue(
+                    response.getOutputStream(),
+                    workOrderDao.findAll()
+            );
+        } catch (SQLException exception) {
+            exception.printStackTrace();
+            response.setStatus(HttpServletResponse.SC_INTERNAL_SERVER_ERROR);
+            objectMapper.writeValue(
+                    response.getOutputStream(),
+                    Map.of("error", "Не вдалося отримати список нарядів")
+            );
+        }
+    }
+}

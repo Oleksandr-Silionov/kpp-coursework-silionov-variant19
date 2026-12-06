@@ -1,0 +1,444 @@
+package ua.edu.nupp.kpp.client;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import javafx.application.Application;
+import javafx.beans.property.ReadOnlyStringWrapper;
+import javafx.concurrent.Task;
+import javafx.scene.Scene;
+import javafx.scene.control.Button;
+import javafx.scene.control.Label;
+import javafx.scene.control.ProgressBar;
+import javafx.scene.control.Tab;
+import javafx.scene.control.TabPane;
+import javafx.scene.control.TableColumn;
+import javafx.scene.control.TableView;
+import javafx.scene.layout.BorderPane;
+import javafx.scene.layout.HBox;
+import javafx.stage.Stage;
+
+import java.io.IOException;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+public class MainApp extends Application {
+
+    private static final String SERVER_URL = "http://localhost:8080/server";
+
+    private final ObjectMapper objectMapper = new ObjectMapper();
+    private final HttpClient httpClient = HttpClient.newHttpClient();
+
+    @Override
+    public void start(Stage stage) {
+        Map<String, String> treeColumns = columns(
+                "ID", "id",
+                "Інвентарний номер", "inventoryNumber",
+                "Вид", "species",
+                "Місцезнаходження", "location"
+        );
+
+        Map<String, String> inspectionColumns = columns(
+                "ID", "id",
+                "ID дерева", "treeId",
+                "Дата огляду", "inspectionDate",
+                "Оцінка стану", "conditionScore",
+                "Примітки", "notes"
+        );
+
+        Map<String, String> requestColumns = columns(
+                "ID", "id",
+                "ID огляду", "inspectionId",
+                "Опис", "description",
+                "Стан", "state",
+                "F1", "f1",
+                "F2", "f2",
+                "F3", "f3",
+                "Індекс ризику", "riskIndex"
+        );
+
+        Map<String, String> orderColumns = columns(
+                "ID", "id",
+                "ID заявки", "workRequestId",
+                "Опис", "description",
+                "Запланована дата", "plannedDate",
+                "Дата виконання", "completedDate",
+                "Виконавець", "executor"
+        );
+
+        var treesTable = createTable(treeColumns);
+        var inspectionsTable = createTable(inspectionColumns);
+        var requestsTable = createTable(requestColumns);
+        var ordersTable = createTable(orderColumns);
+
+        Label treesStatus = new Label();
+        Label inspectionsStatus = new Label();
+        Label requestsStatus = new Label();
+        Label ordersStatus = new Label();
+
+        loadTable(treesTable, treeColumns, "/trees", treesStatus);
+        loadTable(inspectionsTable, inspectionColumns, "/inspections", inspectionsStatus);
+        loadTable(requestsTable, requestColumns, "/work-requests", requestsStatus);
+        loadTable(ordersTable, orderColumns, "/work-orders", ordersStatus);
+
+        Button importButton = new Button("Імпортувати CSV");
+        ProgressBar progress = new ProgressBar(0);
+        Label status = new Label("CSV не імпортовано");
+
+        importButton.setOnAction(event -> {
+            ImportTreesTask task = new ImportTreesTask();
+
+            importButton.setDisable(true);
+            progress.progressProperty().bind(task.progressProperty());
+            status.textProperty().bind(task.messageProperty());
+
+            task.setOnSucceeded(done -> {
+                progress.progressProperty().unbind();
+                status.textProperty().unbind();
+                progress.setProgress(1);
+                status.setText("Додано: " + task.getValue()
+                        + ", пропущено: " + task.skipped);
+
+                loadTable(treesTable, treeColumns, "/trees", treesStatus);
+                importButton.setDisable(false);
+            });
+
+            task.setOnFailed(done -> {
+                progress.progressProperty().unbind();
+                status.textProperty().unbind();
+                status.setText("Додано: " + task.added
+                        + ". " + task.getException().getMessage());
+
+                loadTable(treesTable, treeColumns, "/trees", treesStatus);
+                importButton.setDisable(false);
+            });
+
+            Thread worker = new Thread(task, "csv-import");
+            worker.setDaemon(true);
+            worker.start();
+        });
+
+        Tab treesTab = makeTab("Дерева", treesTable, treesStatus);
+        BorderPane treesPane = (BorderPane) treesTab.getContent();
+        class TreeActions {
+            void send(HttpRequest request) throws IOException, InterruptedException {
+                var response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+                if (response.statusCode() / 100 != 2) {
+                    String message = "HTTP " + response.statusCode();
+                    try {
+                        JsonNode body = objectMapper.readTree(response.body());
+                        if (body != null) {
+                            message = body.path("error").asText(message);
+                        }
+                    } catch (IOException ignored) {
+                        // Зберігаємо HTTP-код, якщо відповідь без JSON.
+                    }
+                    throw new IOException(message);
+                }
+            }
+
+            void save(boolean editing) {
+                var selected = treesTable.getSelectionModel().getSelectedItem();
+                if (editing && selected == null) {
+                    status.setText("Спочатку виберіть дерево в таблиці");
+                    return;
+                }
+
+                var dialog = new javafx.scene.control.Dialog<javafx.scene.control.ButtonType>();
+                dialog.initOwner(stage);
+                dialog.setTitle(editing ? "Редагувати дерево" : "Додати дерево");
+
+                var number = new javafx.scene.control.TextField(
+                        editing ? selected.get("inventoryNumber") : "");
+                var species = new javafx.scene.control.TextField(
+                        editing ? selected.get("species") : "");
+                var location = new javafx.scene.control.TextField(
+                        editing ? selected.get("location") : "");
+
+                var form = new javafx.scene.layout.GridPane();
+                form.setHgap(10);
+                form.setVgap(8);
+                form.addRow(0, new Label("Інвентарний номер"), number);
+                form.addRow(1, new Label("Вид"), species);
+                form.addRow(2, new Label("Місцезнаходження"), location);
+
+                var saveButton = new javafx.scene.control.ButtonType(
+                        "Зберегти", javafx.scene.control.ButtonBar.ButtonData.OK_DONE);
+                dialog.getDialogPane().setContent(form);
+                dialog.getDialogPane().getButtonTypes().addAll(
+                        saveButton, javafx.scene.control.ButtonType.CANCEL);
+
+                dialog.getDialogPane().lookupButton(saveButton).disableProperty().bind(
+                        javafx.beans.binding.Bindings.createBooleanBinding(
+                                () -> number.getText().isBlank()
+                                        || species.getText().isBlank()
+                                        || location.getText().isBlank(),
+                                number.textProperty(), species.textProperty(), location.textProperty()
+                        )
+                );
+
+                if (dialog.showAndWait().orElse(null) != saveButton) {
+                    return;
+                }
+
+                try {
+                    var tree = Map.of(
+                            "inventoryNumber", number.getText().trim(),
+                            "species", species.getText().trim(),
+                            "location", location.getText().trim()
+                    );
+                    String url = SERVER_URL + "/trees";
+                    if (editing) {
+                        url += "?id=" + selected.get("id");
+                    }
+
+                    var request = HttpRequest.newBuilder(URI.create(url))
+                            .header("Content-Type", "application/json")
+                            .method(editing ? "PUT" : "POST",
+                                    HttpRequest.BodyPublishers.ofString(
+                                            objectMapper.writeValueAsString(tree)))
+                            .build();
+
+                    send(request);
+                    loadTable(treesTable, treeColumns, "/trees", treesStatus);
+                    status.setText((editing ? "Оновлено дерево " : "Додано дерево ")
+                            + tree.get("inventoryNumber"));
+                } catch (IOException e) {
+                    status.setText("Помилка збереження: " + e.getMessage());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    status.setText("Збереження перервано");
+                }
+            }
+
+            void deleteSelected() {
+                var selected = treesTable.getSelectionModel().getSelectedItem();
+                if (selected == null) {
+                    status.setText("Спочатку виберіть дерево в таблиці");
+                    return;
+                }
+
+                String number = selected.get("inventoryNumber");
+                var dialog = new javafx.scene.control.Alert(
+                        javafx.scene.control.Alert.AlertType.CONFIRMATION);
+                dialog.initOwner(stage);
+                dialog.setTitle("Видалення дерева");
+                dialog.setHeaderText("Видалити дерево " + number + "?");
+
+                if (dialog.showAndWait().orElse(null) != javafx.scene.control.ButtonType.OK) {
+                    return;
+                }
+
+                try {
+                    var request = HttpRequest.newBuilder(
+                                    URI.create(SERVER_URL + "/trees?id=" + selected.get("id")))
+                            .DELETE()
+                            .build();
+
+                    send(request);
+                    loadTable(treesTable, treeColumns, "/trees", treesStatus);
+                    status.setText("Видалено дерево " + number);
+                } catch (IOException e) {
+                    status.setText("Помилка видалення: " + e.getMessage());
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    status.setText("Видалення перервано");
+                }
+            }
+        }
+
+        var actions = new TreeActions();
+        Button addButton = new Button("Додати");
+        Button editButton = new Button("Редагувати");
+        Button deleteButton = new Button("Видалити");
+
+        addButton.setOnAction(event -> actions.save(false));
+        editButton.setOnAction(event -> actions.save(true));
+        deleteButton.setOnAction(event -> actions.deleteSelected());
+
+        var actionBar = new HBox(10, addButton, editButton, deleteButton);
+        actionBar.disableProperty().bind(importButton.disableProperty());
+        treesPane.setTop(new javafx.scene.layout.VBox(
+                6, actionBar, new HBox(10, importButton, progress, status)
+        ));
+
+        TabPane tabs = new TabPane(
+                treesTab,
+                makeTab("Огляди", inspectionsTable, inspectionsStatus),
+                makeTab("Заявки на роботи", requestsTable, requestsStatus),
+                makeTab("Наряди", ordersTable, ordersStatus)
+        );
+
+        stage.setTitle("Догляд за міськими зеленими насадженнями");
+        stage.setScene(new Scene(tabs, 1000, 600));
+        stage.show();
+    }
+
+    private final class ImportTreesTask extends Task<Integer> {
+
+        private int added;
+        private int skipped;
+
+        @Override
+        protected Integer call() throws IOException, InterruptedException {
+            Path file = Path.of("sample-data", "trees.csv");
+            List<String> lines = Files.readAllLines(file);
+
+            if (lines.isEmpty()
+                    || !lines.get(0).equals("inventory_number;species;location")) {
+                throw new IOException("Некоректний заголовок trees.csv");
+            }
+
+            List<String> rows = lines.subList(1, lines.size());
+            updateProgress(0, Math.max(1, rows.size()));
+
+            URI url = URI.create(SERVER_URL + "/trees");
+            HttpRequest listRequest = HttpRequest.newBuilder(url).GET().build();
+            var list = httpClient.send(listRequest, HttpResponse.BodyHandlers.ofString());
+
+            if (list.statusCode() != 200) {
+                throw new IOException("Завантаження дерев: HTTP " + list.statusCode());
+            }
+
+            var existing = new HashSet<String>();
+            for (JsonNode tree : objectMapper.readTree(list.body())) {
+                existing.add(tree.path("inventoryNumber").asText());
+            }
+
+            for (int i = 0; i < rows.size(); i++) {
+                String[] fields = rows.get(i).split(";", -1);
+                int lineNumber = i + 2;
+
+                if (fields.length != 3 || fields[0].isBlank()
+                        || fields[1].isBlank() || fields[2].isBlank()) {
+                    throw new IOException("Рядок " + lineNumber
+                            + ": очікуються три заповнені поля");
+                }
+
+                String number = fields[0].trim();
+
+                if (existing.contains(number)) {
+                    skipped++;
+                } else {
+                    Map<String, String> tree = Map.of(
+                            "inventoryNumber", number,
+                            "species", fields[1].trim(),
+                            "location", fields[2].trim()
+                    );
+
+                    HttpRequest request = HttpRequest.newBuilder(url)
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString(
+                                    objectMapper.writeValueAsString(tree)
+                            ))
+                            .build();
+
+                    var response = httpClient.send(
+                            request, HttpResponse.BodyHandlers.discarding()
+                    );
+
+                    if (response.statusCode() != 201) {
+                        throw new IOException("Рядок " + lineNumber + " (" + number
+                                + "): HTTP " + response.statusCode());
+                    }
+
+                    existing.add(number);
+                    added++;
+                }
+
+                updateMessage("Опрацьовано " + (i + 1) + " з " + rows.size());
+                updateProgress(i + 1, rows.size());
+            }
+
+            return added;
+        }
+    }
+
+    private Map<String, String> columns(String... pairs) {
+        Map<String, String> result = new LinkedHashMap<>();
+
+        for (int i = 0; i < pairs.length; i += 2) {
+            result.put(pairs[i], pairs[i + 1]);
+        }
+
+        return result;
+    }
+
+    private TableView<Map<String, String>> createTable(Map<String, String> columns) {
+        TableView<Map<String, String>> table = new TableView<>();
+
+        columns.forEach((title, field) -> {
+            TableColumn<Map<String, String>, String> column = new TableColumn<>(title);
+            column.setCellValueFactory(cell ->
+                    new ReadOnlyStringWrapper(cell.getValue().getOrDefault(field, ""))
+            );
+            table.getColumns().add(column);
+        });
+
+        return table;
+    }
+
+    private Tab makeTab(String title, TableView<Map<String, String>> table, Label status) {
+        BorderPane pane = new BorderPane();
+        pane.setCenter(table);
+        pane.setBottom(status);
+
+        Tab tab = new Tab(title, pane);
+        tab.setClosable(false);
+        return tab;
+    }
+
+    private boolean loadTable(
+            TableView<Map<String, String>> table,
+            Map<String, String> columns,
+            String endpoint,
+            Label status
+    ) {
+        try {
+            HttpRequest request = HttpRequest.newBuilder()
+                    .uri(URI.create(SERVER_URL + endpoint))
+                    .GET()
+                    .build();
+
+            var response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+
+            if (response.statusCode() != 200) {
+                throw new IOException("HTTP " + response.statusCode());
+            }
+
+            JsonNode data = objectMapper.readTree(response.body());
+            List<Map<String, String>> rows = new ArrayList<>();
+
+            for (JsonNode item : data) {
+                Map<String, String> row = new LinkedHashMap<>();
+                for (String field : columns.values()) {
+                    row.put(field, item.path(field).asText(""));
+                }
+                rows.add(row);
+            }
+
+            table.getItems().setAll(rows);
+            status.setText("Завантажено записів: " + rows.size());
+            return true;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            status.setText("Завантаження перервано");
+        } catch (IOException e) {
+            status.setText("Не вдалося завантажити дані: " + e.getMessage());
+        }
+
+        return false;
+    }
+
+    public static void main(String[] args) {
+        launch(args);
+    }
+}
